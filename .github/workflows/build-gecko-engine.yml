@@ -449,7 +449,7 @@ jobs:
     name: Build macOS arm64 (PrismFoxEngine.app)
     if: ${{ inputs.build_macos }}
     runs-on: macos-14
-    timeout-minutes: 300
+    timeout-minutes: 340
     steps:
       - name: Checkout PrismFox build kit
         uses: actions/checkout@v4
@@ -480,6 +480,22 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Install LLVM 20+ and cbindgen (zero Taskcluster dependency)
+        shell: bash
+        run: |
+          set -euo pipefail
+          df -h /
+          brew install llvm
+          cargo install cbindgen --locked
+          LLVM_PREFIX="$(brew --prefix llvm)"
+          echo "LLVM_PREFIX=$LLVM_PREFIX" >> "$GITHUB_ENV"
+          echo "$LLVM_PREFIX/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          "$LLVM_PREFIX/bin/clang" --version | head -n 1
+          rustc --version
+          "$HOME/.cargo/bin/cbindgen" --version
+          node --version
+
       - name: Fetch & de-brand Gecko source
         shell: bash
         run: |
@@ -497,21 +513,45 @@ jobs:
           cp -r gecko-src/browser/branding/unofficial gecko-src/browser/branding/prismfox
           cp -r prismfox/kernel-compliance/branding-template/* gecko-src/browser/branding/prismfox/
           cp prismfox/kernel-compliance/mozconfig.prismfox gecko-src/mozconfig
-          python3 -c '
+          python3 - <<'PYEOF'
+          import os, re
+          mc_path = "gecko-src/mozconfig"
+          mc = open(mc_path, "r", encoding="utf-8").read()
+          mc = re.sub(r"(?m)^.*--disable-default-browser-agent.*\n?", "", mc)
+          mc = re.sub(r"(?m)^mk_add_options MOZ_MAKE_FLAGS=.*\n?", "", mc)
+          mc += '\nmk_add_options MOZ_MAKE_FLAGS="-j2"\n'
+          open(mc_path, "w", encoding="utf-8").write(mc)
+
           p = "gecko-src/browser/moz.configure"
           s = open(p, "r", encoding="utf-8").read()
-          s = s.replace("imply_option(\"MOZ_APP_VENDOR\", \"Mozilla\")", "imply_option(\"MOZ_APP_VENDOR\", \"YourCompany\")")
-          s = s.replace("imply_option(\"MOZ_SERVICES_HEALTHREPORT\", True)", "imply_option(\"MOZ_SERVICES_HEALTHREPORT\", False)")
-          s = s.replace("imply_option(\"MOZ_SERVICES_SYNC\", True)", "imply_option(\"MOZ_SERVICES_SYNC\", False)")
+          s = re.sub(r'imply_option\(\s*["\']MOZ_APP_VENDOR["\']\s*,\s*["\']Mozilla["\']\s*\)', 'imply_option("MOZ_APP_VENDOR", "YourCompany")', s)
+          s = re.sub(r'imply_option\(\s*["\']MOZ_SERVICES_HEALTHREPORT["\']\s*,\s*True\s*\)', 'imply_option("MOZ_SERVICES_HEALTHREPORT", False)', s)
+          s = re.sub(r'imply_option\(\s*["\']MOZ_SERVICES_SYNC["\']\s*,\s*True\s*\)', 'imply_option("MOZ_SERVICES_SYNC", False)', s)
           open(p, "w", encoding="utf-8").write(s)
-          '
 
-      - name: Compile & package macOS arm64 bundle
+          for rf in ("gecko-src/config/makefiles/rust.mk", "gecko-src/python/mozbuild/mozbuild/rust_commands.py"):
+              if os.path.exists(rf):
+                  rc = open(rf, "r", encoding="utf-8").read()
+                  rc_new = re.sub(r"-Clto(?![=\w])", "-Clto=thin", rc)
+                  if rc_new != rc:
+                      open(rf, "w", encoding="utf-8").write(rc_new)
+                      print("Patched Rust LTO to thin in", rf)
+          PYEOF
+
+      - name: Configure, compile & package macOS arm64 bundle
         shell: bash
         working-directory: gecko-src
         run: |
           set -euo pipefail
-          ./mach --no-interactive bootstrap --application-choice=browser || true
+          export CC="${LLVM_PREFIX}/bin/clang"
+          export CXX="${LLVM_PREFIX}/bin/clang++"
+          export LIBCLANG_PATH="${LLVM_PREFIX}/lib"
+          export SDKROOT="$(xcrun --show-sdk-path)"
+          echo "=== Verifying macOS build tools ==="
+          which clang clang++ rustc cargo cbindgen node python3
+          "$CC" --version | head -n 1
+          echo "SDKROOT=$SDKROOT"
+          ./mach --no-interactive configure
           ./mach build
           ./mach package
 
@@ -519,7 +559,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          APP_SRC=$(find gecko-src/obj-*/dist -maxdepth 2 -name "*.app" | head -n 1)
+          APP_SRC=$(find gecko-src/obj-*/dist -maxdepth 3 -name "*.app" -type d | head -n 1)
+          if [ -z "$APP_SRC" ]; then
+            echo "ERROR: Built macOS .app bundle not found under gecko-src/obj-*/dist" >&2
+            find gecko-src/obj-*/dist -maxdepth 3 >&2
+            exit 1
+          fi
+          echo "Staging macOS app bundle: $APP_SRC"
           mkdir -p stage-mac/PrismFoxEngine.app
           ditto "$APP_SRC" stage-mac/PrismFoxEngine.app
           find stage-mac -type f \( -iname "*widevine*" -o -iname "*openh264*" \) -delete
@@ -530,7 +576,21 @@ jobs:
           node prismfox/kernel-compliance/verify-gecko-package.mjs stage-mac --platform darwin
           ZIP_NAME="prismfox-engine-${{ inputs.engine_version }}-mac.arm64.zip"
           ditto -c -k --sequesterRsrc stage-mac "$ZIP_NAME"
-          shasum -a 256 "$ZIP_NAME" stage-mac/PrismFoxEngine.app/Contents/MacOS/prismfox-engine > checksums-mac-arm64.txt
+          ZIP_SHA=$(shasum -a 256 "$ZIP_NAME" | awk '{print $1}')
+          BIN_SHA=$(shasum -a 256 stage-mac/PrismFoxEngine.app/Contents/MacOS/prismfox-engine | awk '{print $1}')
+          cat > checksums-mac-arm64.json <<EOF
+          {
+            "version": "${{ inputs.engine_version }}",
+            "firefoxBase": "${{ inputs.firefox_version }}",
+            "platform": "darwin",
+            "arch": "arm64",
+            "archive": "${ZIP_NAME}",
+            "archiveSha256": "${ZIP_SHA}",
+            "executable": "PrismFoxEngine.app/Contents/MacOS/prismfox-engine",
+            "executableSha256": "${BIN_SHA}"
+          }
+          EOF
+          cat checksums-mac-arm64.json
 
       - name: Upload macOS arm64 artifact
         uses: actions/upload-artifact@v4
@@ -538,14 +598,26 @@ jobs:
           name: prismfox-engine-${{ inputs.engine_version }}-mac-arm64
           path: |
             prismfox-engine-${{ inputs.engine_version }}-mac.arm64.zip
-            checksums-mac-arm64.txt
+            checksums-mac-arm64.json
 
   build-linux:
     name: Build Linux x64 (prismfox-engine)
     if: ${{ inputs.build_linux }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 300
+    timeout-minutes: 340
     steps:
+      - name: Free disk space & add 12 GB swap on Linux runner
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          sudo fallocate -l 12G /swapfile
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+          df -h /
+          free -h
+
       - name: Checkout PrismFox build kit
         uses: actions/checkout@v4
         with:
@@ -575,6 +647,34 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Install Clang 20, Linux GTK/X11 dev libs, NASM & cbindgen
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ca-certificates curl gnupg lsb-release software-properties-common \
+            nasm yasm m4 pkg-config unzip zip python3-dev python3-venv \
+            libgtk-3-dev libdbus-glib-1-dev libxt-dev libx11-xcb-dev \
+            libxcomposite-dev libxdamage-dev libxrandr-dev \
+            libasound2-dev libpulse-dev libdrm-dev libgbm-dev \
+            libpipewire-0.3-dev libpci-dev libffi-dev
+          if ! apt-cache show clang-20 >/dev/null 2>&1; then
+            curl -fSL https://apt.llvm.org/llvm.sh -o /tmp/llvm.sh
+            chmod +x /tmp/llvm.sh
+            sudo /tmp/llvm.sh 20
+            rm -f /tmp/llvm.sh
+          fi
+          sudo apt-get install -y --no-install-recommends clang-20 lld-20 llvm-20 libclang-20-dev
+          cargo install cbindgen --locked
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          clang-20 --version | head -n 1
+          ld.lld-20 --version | head -n 1
+          rustc --version
+          "$HOME/.cargo/bin/cbindgen" --version
+          nasm -v
+          node --version
+
       - name: Fetch & de-brand Gecko source
         shell: bash
         run: |
@@ -592,21 +692,41 @@ jobs:
           cp -r gecko-src/browser/branding/unofficial gecko-src/browser/branding/prismfox
           cp -r prismfox/kernel-compliance/branding-template/* gecko-src/browser/branding/prismfox/
           cp prismfox/kernel-compliance/mozconfig.prismfox gecko-src/mozconfig
-          python3 -c '
+          python3 - <<'PYEOF'
+          import os, re
+          mc_path = "gecko-src/mozconfig"
+          mc = open(mc_path, "r", encoding="utf-8").read()
+          mc = re.sub(r"(?m)^.*--disable-default-browser-agent.*\n?", "", mc)
+          mc += "\nac_add_options --enable-linker=lld\n"
+          open(mc_path, "w", encoding="utf-8").write(mc)
+
           p = "gecko-src/browser/moz.configure"
           s = open(p, "r", encoding="utf-8").read()
-          s = s.replace("imply_option(\"MOZ_APP_VENDOR\", \"Mozilla\")", "imply_option(\"MOZ_APP_VENDOR\", \"YourCompany\")")
-          s = s.replace("imply_option(\"MOZ_SERVICES_HEALTHREPORT\", True)", "imply_option(\"MOZ_SERVICES_HEALTHREPORT\", False)")
-          s = s.replace("imply_option(\"MOZ_SERVICES_SYNC\", True)", "imply_option(\"MOZ_SERVICES_SYNC\", False)")
+          s = re.sub(r'imply_option\(\s*["\']MOZ_APP_VENDOR["\']\s*,\s*["\']Mozilla["\']\s*\)', 'imply_option("MOZ_APP_VENDOR", "YourCompany")', s)
+          s = re.sub(r'imply_option\(\s*["\']MOZ_SERVICES_HEALTHREPORT["\']\s*,\s*True\s*\)', 'imply_option("MOZ_SERVICES_HEALTHREPORT", False)', s)
+          s = re.sub(r'imply_option\(\s*["\']MOZ_SERVICES_SYNC["\']\s*,\s*True\s*\)', 'imply_option("MOZ_SERVICES_SYNC", False)', s)
           open(p, "w", encoding="utf-8").write(s)
-          '
 
-      - name: Compile & package Linux x64 engine
+          for rf in ("gecko-src/config/makefiles/rust.mk", "gecko-src/python/mozbuild/mozbuild/rust_commands.py"):
+              if os.path.exists(rf):
+                  rc = open(rf, "r", encoding="utf-8").read()
+                  rc_new = re.sub(r"-Clto(?![=\w])", "-Clto=thin", rc)
+                  if rc_new != rc:
+                      open(rf, "w", encoding="utf-8").write(rc_new)
+                      print("Patched Rust LTO to thin in", rf)
+          PYEOF
+
+      - name: Configure, compile & package Linux x64 engine
         shell: bash
         working-directory: gecko-src
         run: |
           set -euo pipefail
-          ./mach --no-interactive bootstrap --application-choice=browser || true
+          export CC=clang-20
+          export CXX=clang++-20
+          export PATH="/usr/lib/llvm-20/bin:$HOME/.cargo/bin:$PATH"
+          echo "=== Verifying Linux build tools ==="
+          which clang-20 clang++-20 ld.lld rustc cargo cbindgen nasm node python3
+          ./mach --no-interactive configure
           ./mach build
           ./mach package
 
@@ -614,9 +734,23 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          DIST_SRC=$(find gecko-src/obj-*/dist -maxdepth 1 -type d \( -name "prismfox-engine" -o -name "bin" \) | head -n 1)
           mkdir -p stage-linux
-          cp -a "$DIST_SRC/." stage-linux/
+          DIST_SRC=$(find gecko-src/obj-*/dist -maxdepth 1 -type d -name "prismfox-engine" | head -n 1 || true)
+          PKG_TAR=$(find gecko-src/obj-*/dist -maxdepth 1 -type f -name "prismfox-engine-*.tar.*" | head -n 1 || true)
+          if [ -n "$DIST_SRC" ]; then
+            echo "Staging packaged directory: $DIST_SRC"
+            cp -a "$DIST_SRC/." stage-linux/
+          elif [ -n "$PKG_TAR" ]; then
+            echo "Staging packaged tarball: $PKG_TAR"
+            tar -xf "$PKG_TAR" -C stage-linux --strip-components=1
+          else
+            BIN_SRC=$(find gecko-src/obj-*/dist -maxdepth 1 -type d -name "bin" | head -n 1 || true)
+            if [ -z "$BIN_SRC" ]; then
+              echo "ERROR: Built Linux Gecko dist directory not found under gecko-src/obj-*/dist" >&2
+              exit 1
+            fi
+            cp -a "$BIN_SRC/." stage-linux/
+          fi
           find stage-linux -type f \( -iname "*widevine*" -o -iname "*openh264*" \) -delete
           mkdir -p stage-linux/distribution
           cp prismfox/kernel-compliance/policies.json stage-linux/distribution/policies.json
@@ -625,7 +759,21 @@ jobs:
           node prismfox/kernel-compliance/verify-gecko-package.mjs stage-linux --platform linux
           ZIP_NAME="prismfox-engine-${{ inputs.engine_version }}-lin.x86_64.zip"
           (cd stage-linux && zip -qr "../$ZIP_NAME" .)
-          sha256sum "$ZIP_NAME" stage-linux/prismfox-engine > checksums-linux-x64.txt
+          ZIP_SHA=$(sha256sum "$ZIP_NAME" | awk '{print $1}')
+          BIN_SHA=$(sha256sum stage-linux/prismfox-engine | awk '{print $1}')
+          cat > checksums-linux-x64.json <<EOF
+          {
+            "version": "${{ inputs.engine_version }}",
+            "firefoxBase": "${{ inputs.firefox_version }}",
+            "platform": "linux",
+            "arch": "x64",
+            "archive": "${ZIP_NAME}",
+            "archiveSha256": "${ZIP_SHA}",
+            "executable": "prismfox-engine",
+            "executableSha256": "${BIN_SHA}"
+          }
+          EOF
+          cat checksums-linux-x64.json
 
       - name: Upload Linux x64 artifact
         uses: actions/upload-artifact@v4
@@ -633,4 +781,4 @@ jobs:
           name: prismfox-engine-${{ inputs.engine_version }}-linux-x64
           path: |
             prismfox-engine-${{ inputs.engine_version }}-lin.x86_64.zip
-            checksums-linux-x64.txt
+            checksums-linux-x64.json
