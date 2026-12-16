@@ -19,6 +19,10 @@ on:
         description: "PrismFox Engine release version (e.g. 3.0.0)"
         required: true
         default: "3.0.0"
+      build_source_archive:
+        description: "Build & upload MPL-2.0 §3.2 source tarball"
+        type: boolean
+        default: false
       build_windows:
         description: "Build Windows x64 engine (prismfox-engine.exe)"
         type: boolean
@@ -38,6 +42,7 @@ permissions:
 jobs:
   source-archive:
     name: Archive MPL-2.0 Source Bundle (§3.2)
+    if: ${{ inputs.build_source_archive }}
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout PrismFox build kit
@@ -82,6 +87,14 @@ jobs:
           cp -r gecko-src/browser/branding/unofficial gecko-src/browser/branding/prismfox
           cp -r prismfox/kernel-compliance/branding-template/* gecko-src/browser/branding/prismfox/
           cp prismfox/kernel-compliance/mozconfig.prismfox gecko-src/mozconfig
+          python3 -c '
+          p = "gecko-src/browser/moz.configure"
+          s = open(p, "r", encoding="utf-8").read()
+          s = s.replace("imply_option(\"MOZ_APP_VENDOR\", \"Mozilla\")", "imply_option(\"MOZ_APP_VENDOR\", \"YourCompany\")")
+          s = s.replace("imply_option(\"MOZ_SERVICES_HEALTHREPORT\", True)", "imply_option(\"MOZ_SERVICES_HEALTHREPORT\", False)")
+          s = s.replace("imply_option(\"MOZ_SERVICES_SYNC\", True)", "imply_option(\"MOZ_SERVICES_SYNC\", False)")
+          open(p, "w", encoding="utf-8").write(s)
+          '
           cp prismfox/legal/LICENSE-MPL-2.0.txt gecko-src/LICENSE-MPL-2.0.txt
           cp prismfox/legal/NOTICE.txt gecko-src/NOTICE.txt
           tar -cJf "prismfox-engine-${{ inputs.engine_version }}-source.tar.xz" gecko-src
@@ -195,19 +208,50 @@ jobs:
           Copy-Item -Recurse -Force "C:\s\browser\branding\unofficial" "C:\s\browser\branding\prismfox"
           Copy-Item -Recurse -Force "prismfox\kernel-compliance\branding-template\*" "C:\s\browser\branding\prismfox\"
           Copy-Item -Force "prismfox\kernel-compliance\mozconfig.prismfox" "C:\s\mozconfig"
+          $mozConf = Get-Content "C:\s\browser\moz.configure" -Raw
+          $mozConf = [regex]::Replace($mozConf, 'imply_option\(\s*["'']MOZ_APP_VENDOR["'']\s*,\s*["'']Mozilla["'']\s*\)', 'imply_option("MOZ_APP_VENDOR", "YourCompany")')
+          $mozConf = [regex]::Replace($mozConf, 'imply_option\(\s*["'']MOZ_SERVICES_HEALTHREPORT["'']\s*,\s*True\s*\)', 'imply_option("MOZ_SERVICES_HEALTHREPORT", False)')
+          $mozConf = [regex]::Replace($mozConf, 'imply_option\(\s*["'']MOZ_SERVICES_SYNC["'']\s*,\s*True\s*\)', 'imply_option("MOZ_SERVICES_SYNC", False)')
+          [System.IO.File]::WriteAllText("C:\s\browser\moz.configure", $mozConf, (New-Object System.Text.UTF8Encoding($false)))
+          Write-Host "Patched browser/moz.configure vendor/services lines:"
+          Select-String -Path "C:\s\browser\moz.configure" -Pattern "MOZ_APP_VENDOR|MOZ_SERVICES_HEALTHREPORT|MOZ_SERVICES_SYNC"
           $mc = Get-Content "C:\s\mozconfig" -Raw
           if ($mc -match "MOZ_OFFICIAL_BRANDING=1|enable-official-branding") {
             throw "FATAL: Official Mozilla branding is forbidden for commercial distribution."
           }
 
       - name: Configure, compile & package de-branded Gecko via MozillaBuild
-        shell: cmd
+        shell: pwsh
         env:
           MOZILLABUILD: C:\mozilla-build
           MOZBUILD_STATE_PATH: C:\m
           MOZ_NO_RESET_PATH: "1"
         run: |
-          C:\mozilla-build\msys2\usr\bin\bash.exe --login -c "cd /c/s && export MOZILLABUILD=/c/mozilla-build && export MOZBUILD_STATE_PATH=/c/m && export PATH=/c/mozilla-build/python3:/c/mozilla-build/python3/Scripts:/c/mozilla-build/msys2/usr/bin:'/c/Program Files/LLVM/bin':\$HOME/.cargo/bin:\$PATH && export CC=clang-cl && export CXX=clang-cl && export LINKER=lld-link && ./mach --no-interactive configure && ./mach build && ./mach package"
+          $ErrorActionPreference = "Stop"
+          $buildLines = @(
+            '#!/usr/bin/env bash',
+            'set -euo pipefail',
+            'cd /c/s',
+            'export MOZILLABUILD=/c/mozilla-build',
+            'export MOZBUILD_STATE_PATH=/c/m',
+            'CARGO_BIN="$(cygpath -u "$USERPROFILE")/.cargo/bin"',
+            'export PATH="/c/mozilla-build/python3:/c/mozilla-build/python3/Scripts:/c/mozilla-build/msys2/usr/bin:/c/Program Files/LLVM/bin:${CARGO_BIN}:${PATH}"',
+            'export CC=clang-cl',
+            'export CXX=clang-cl',
+            'export LINKER=lld-link',
+            'echo "=== Verifying build tools in MSYS2 PATH ==="',
+            'which clang-cl lld-link rustc cargo cbindgen nasm node python3',
+            'clang-cl --version | head -n 1',
+            'rustc --version',
+            'cbindgen --version',
+            'node --version',
+            './mach --no-interactive configure',
+            './mach build',
+            './mach package'
+          )
+          [System.IO.File]::WriteAllText("C:\build-gecko.sh", ($buildLines -join "`n") + "`n", (New-Object System.Text.UTF8Encoding($false)))
+          & "C:\mozilla-build\msys2\usr\bin\bash.exe" --login /c/build-gecko.sh
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Stage compliant Windows package & run compliance verifier
         shell: pwsh
@@ -312,6 +356,14 @@ jobs:
           cp -r gecko-src/browser/branding/unofficial gecko-src/browser/branding/prismfox
           cp -r prismfox/kernel-compliance/branding-template/* gecko-src/browser/branding/prismfox/
           cp prismfox/kernel-compliance/mozconfig.prismfox gecko-src/mozconfig
+          python3 -c '
+          p = "gecko-src/browser/moz.configure"
+          s = open(p, "r", encoding="utf-8").read()
+          s = s.replace("imply_option(\"MOZ_APP_VENDOR\", \"Mozilla\")", "imply_option(\"MOZ_APP_VENDOR\", \"YourCompany\")")
+          s = s.replace("imply_option(\"MOZ_SERVICES_HEALTHREPORT\", True)", "imply_option(\"MOZ_SERVICES_HEALTHREPORT\", False)")
+          s = s.replace("imply_option(\"MOZ_SERVICES_SYNC\", True)", "imply_option(\"MOZ_SERVICES_SYNC\", False)")
+          open(p, "w", encoding="utf-8").write(s)
+          '
 
       - name: Compile & package macOS arm64 bundle
         shell: bash
@@ -399,6 +451,14 @@ jobs:
           cp -r gecko-src/browser/branding/unofficial gecko-src/browser/branding/prismfox
           cp -r prismfox/kernel-compliance/branding-template/* gecko-src/browser/branding/prismfox/
           cp prismfox/kernel-compliance/mozconfig.prismfox gecko-src/mozconfig
+          python3 -c '
+          p = "gecko-src/browser/moz.configure"
+          s = open(p, "r", encoding="utf-8").read()
+          s = s.replace("imply_option(\"MOZ_APP_VENDOR\", \"Mozilla\")", "imply_option(\"MOZ_APP_VENDOR\", \"YourCompany\")")
+          s = s.replace("imply_option(\"MOZ_SERVICES_HEALTHREPORT\", True)", "imply_option(\"MOZ_SERVICES_HEALTHREPORT\", False)")
+          s = s.replace("imply_option(\"MOZ_SERVICES_SYNC\", True)", "imply_option(\"MOZ_SERVICES_SYNC\", False)")
+          open(p, "w", encoding="utf-8").write(s)
+          '
 
       - name: Compile & package Linux x64 engine
         shell: bash
