@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       firefox_version:
-        description: "Official Mozilla Firefox ESR/Release tarball version (fast download, e.g. 128.8.0esr)"
+        description: "Official Mozilla Firefox ESR/Release tarball version (e.g. 153.9.0esr)"
         required: true
-        default: "128.8.0esr"
+        default: "153.9.0esr"
       custom_git_repo:
         description: "Optional: custom MPL-2.0 Gecko / Camoufox git repo URL (leave blank to use official Firefox tarball)"
         required: false
@@ -135,10 +135,11 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Install MozillaBuild toolchain
+      - name: Install MozillaBuild, NASM & cbindgen (zero Taskcluster dependency)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          # 1. Official MozillaBuild
           $installer = Join-Path $env:TEMP "MozillaBuildSetup-Latest.exe"
           Write-Host "Downloading official MozillaBuildSetup-Latest.exe..."
           curl.exe -fSL "https://ftp.mozilla.org/pub/mozilla/libraries/win32/MozillaBuildSetup-Latest.exe" -o $installer
@@ -147,7 +148,26 @@ jobs:
           if (-not (Test-Path "C:\mozilla-build\msys2\usr\bin\bash.exe")) {
             throw "MozillaBuild installation not found at C:\mozilla-build"
           }
-          Write-Host "MozillaBuild installed cleanly at C:\mozilla-build"
+
+          # 2. Official NASM 2.16.03 Win64
+          $nasmZip = Join-Path $env:TEMP "nasm.zip"
+          curl.exe -fSL "https://www.nasm.us/pub/nasm/releasebuilds/2.16.03/win64/nasm-2.16.03-win64.zip" -o $nasmZip
+          Expand-Archive -Path $nasmZip -DestinationPath "C:\tools" -Force
+          Remove-Item $nasmZip -Force -ErrorAction SilentlyContinue
+          $nasmDir = Get-ChildItem "C:\tools\nasm-*" -Directory | Select-Object -First 1
+          if (-not $nasmDir -or -not (Test-Path "$($nasmDir.FullName)\nasm.exe")) {
+            throw "NASM installation failed"
+          }
+          Copy-Item -Force "$($nasmDir.FullName)\nasm.exe" "C:\mozilla-build\msys2\usr\bin\nasm.exe"
+          Copy-Item -Force "$($nasmDir.FullName)\ndisasm.exe" "C:\mozilla-build\msys2\usr\bin\ndisasm.exe"
+
+          # 3. Install latest cbindgen via cargo (uses preinstalled Rust toolchain)
+          cargo install cbindgen --locked
+          Write-Host "Toolchains ready:"
+          & "C:\Program Files\LLVM\bin\clang-cl.exe" --version | Select-Object -First 1
+          rustc --version
+          cbindgen --version
+          & "C:\mozilla-build\msys2\usr\bin\nasm.exe" -v
 
       - name: Fetch Gecko MPL-2.0 source into short path C:\s
         shell: pwsh
@@ -180,13 +200,14 @@ jobs:
             throw "FATAL: Official Mozilla branding is forbidden for commercial distribution."
           }
 
-      - name: Bootstrap & compile de-branded Gecko via MozillaBuild
+      - name: Configure, compile & package de-branded Gecko via MozillaBuild
         shell: cmd
         env:
           MOZILLABUILD: C:\mozilla-build
+          MOZBUILD_STATE_PATH: C:\m
           MOZ_NO_RESET_PATH: "1"
         run: |
-          C:\mozilla-build\msys2\usr\bin\bash.exe --login -c "cd /c/s && export MOZILLABUILD=/c/mozilla-build && export PATH=/c/mozilla-build/python3:/c/mozilla-build/python3/Scripts:/c/mozilla-build/msys2/usr/bin:\$PATH && ./mach --no-interactive bootstrap --application-choice=browser --no-system-changes && ./mach build && ./mach package"
+          C:\mozilla-build\msys2\usr\bin\bash.exe --login -c "cd /c/s && export MOZILLABUILD=/c/mozilla-build && export MOZBUILD_STATE_PATH=/c/m && export PATH=/c/mozilla-build/python3:/c/mozilla-build/python3/Scripts:/c/mozilla-build/msys2/usr/bin:'/c/Program Files/LLVM/bin':\$HOME/.cargo/bin:\$PATH && export CC=clang-cl && export CXX=clang-cl && export LINKER=lld-link && ./mach --no-interactive configure && ./mach build && ./mach package"
 
       - name: Stage compliant Windows package & run compliance verifier
         shell: pwsh
