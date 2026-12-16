@@ -448,7 +448,7 @@ jobs:
   build-macos:
     name: Build macOS arm64 (PrismFoxEngine.app)
     if: ${{ inputs.build_macos }}
-    runs-on: macos-15
+    runs-on: macos-latest
     timeout-minutes: 340
     steps:
       - name: Checkout PrismFox build kit
