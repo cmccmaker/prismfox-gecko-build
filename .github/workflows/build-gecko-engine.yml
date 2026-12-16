@@ -241,8 +241,11 @@ jobs:
           MOZILLABUILD: C:\mozilla-build
           MOZBUILD_STATE_PATH: C:\m
           MOZ_NO_RESET_PATH: "1"
+          MSYS2_PATH_TYPE: inherit
         run: |
           $ErrorActionPreference = "Stop"
+          $env:NODE_WIN_DIR = Split-Path (Get-Command node).Source -Parent
+          Write-Host "Resolved Windows Node.js dir: $env:NODE_WIN_DIR"
           $buildLines = @(
             '#!/usr/bin/env bash',
             'set -euo pipefail',
@@ -250,7 +253,8 @@ jobs:
             'export MOZILLABUILD=/c/mozilla-build',
             'export MOZBUILD_STATE_PATH=/c/m',
             'CARGO_BIN="$(cygpath -u "$USERPROFILE")/.cargo/bin"',
-            'export PATH="/c/mozilla-build/python3:/c/mozilla-build/python3/Scripts:/c/mozilla-build/msys2/usr/bin:/c/Program Files/LLVM/bin:${CARGO_BIN}:${PATH}"',
+            'NODE_BIN="$(cygpath -u "$NODE_WIN_DIR")"',
+            'export PATH="/c/mozilla-build/python3:/c/mozilla-build/python3/Scripts:/c/mozilla-build/msys2/usr/bin:/c/Program Files/LLVM/bin:${CARGO_BIN}:${NODE_BIN}:${PATH}"',
             'export CC=clang-cl',
             'export CXX=clang-cl',
             'export LINKER=lld-link',
