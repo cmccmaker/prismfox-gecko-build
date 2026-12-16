@@ -145,9 +145,9 @@ jobs:
             }
             $pf = Get-CimInstance Win32_PageFileSetting | Where-Object { $_.Name -like "C:*" } | Select-Object -First 1
             if ($pf) {
-              Set-CimInstance -InputObject $pf -Property @{ InitialSize = 16384; MaximumSize = 24576 }
+              Set-CimInstance -InputObject $pf -Property @{ InitialSize = [uint32]16384; MaximumSize = [uint32]24576 }
             } else {
-              New-CimInstance -ClassName Win32_PageFileSetting -Property @{ Name = "C:\pagefile.sys"; InitialSize = 16384; MaximumSize = 24576 } | Out-Null
+              New-CimInstance -ClassName Win32_PageFileSetting -Property @{ Name = "C:\pagefile.sys"; InitialSize = [uint32]16384; MaximumSize = [uint32]24576 } | Out-Null
             }
             Get-CimInstance Win32_PageFileUsage | Select-Object Name, AllocatedBaseSize, CurrentUsage
           } catch {
@@ -196,6 +196,17 @@ jobs:
           }
           Copy-Item -Force "$($nasmDir.FullName)\nasm.exe" "C:\mozilla-build\msys2\usr\bin\nasm.exe"
           Copy-Item -Force "$($nasmDir.FullName)\ndisasm.exe" "C:\mozilla-build\msys2\usr\bin\ndisasm.exe"
+
+          # 2b. Expose preinstalled 7-Zip as 7zz.exe for mach package / exe_7z_archive.py
+          $sevenZipDir = "C:\Program Files\7-Zip"
+          if (Test-Path "$sevenZipDir\7z.exe") {
+            Copy-Item -Force "$sevenZipDir\7z.exe" "C:\mozilla-build\bin\7zz.exe"
+            if (Test-Path "$sevenZipDir\7z.dll") {
+              Copy-Item -Force "$sevenZipDir\7z.dll" "C:\mozilla-build\bin\7z.dll"
+            }
+          } else {
+            throw "7-Zip not found at $sevenZipDir\7z.exe"
+          }
 
           # 3. Install latest cbindgen via cargo (uses preinstalled Rust toolchain)
           cargo install cbindgen --locked
@@ -349,14 +360,14 @@ jobs:
             'export MOZBUILD_STATE_PATH=/c/m',
             'CARGO_BIN="$(cygpath -u "$USERPROFILE")/.cargo/bin"',
             'NODE_BIN="$(cygpath -u "$NODE_WIN_DIR")"',
-            'export PATH="/c/mozilla-build/python3:/c/mozilla-build/python3/Scripts:/c/mozilla-build/msys2/usr/bin:/c/Program Files/LLVM/bin:${CARGO_BIN}:${NODE_BIN}:${PATH}"',
+            'export PATH="/c/mozilla-build/bin:/c/mozilla-build/python3:/c/mozilla-build/python3/Scripts:/c/mozilla-build/msys2/usr/bin:/c/Program Files/LLVM/bin:${CARGO_BIN}:${NODE_BIN}:${PATH}"',
             'export CC=clang-cl',
             'export CXX=clang-cl',
             'export LINKER=lld-link',
             'export MOZ_WINDOWS_APP_SDK_DIR=C:/winappsdk',
             'export MOZ_WINDOWS_RS_DIR=C:/winrs',
             'echo "=== Verifying build tools in MSYS2 PATH ==="',
-            'which clang-cl lld-link rustc cargo cbindgen nasm node python3',
+            'which clang-cl lld-link rustc cargo cbindgen nasm node python3 7zz',
             'clang-cl --version | head -n 1',
             'rustc --version',
             'cbindgen --version',
@@ -373,15 +384,29 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $distDir = Get-ChildItem -Path "C:\s\obj-*\dist\prismfox-engine" -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $distDir) {
-            $distDir = Get-ChildItem -Path "C:\s\obj-*\dist\bin" -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
-          }
-          if (-not $distDir) { throw "Built Gecko dist directory not found under C:\s\obj-*" }
-
           $stage = Join-Path $PWD "stage-win64"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item -Recurse -Force "$($distDir.FullName)\*" $stage
+          $pkgZip = Get-ChildItem -Path "C:\s\obj-*\dist\prismfox-engine-*.zip" -File -ErrorAction SilentlyContinue | Select-Object -First 1
+          $distDir = Get-ChildItem -Path "C:\s\obj-*\dist\prismfox-engine" -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($distDir) {
+            Write-Host "Staging packaged directory: $($distDir.FullName)"
+            Copy-Item -Recurse -Force "$($distDir.FullName)\*" $stage
+          } elseif ($pkgZip) {
+            Write-Host "Staging packaged archive: $($pkgZip.FullName)"
+            $tmpUnpack = Join-Path $PWD "tmp-unpack"
+            Expand-Archive -Path $pkgZip.FullName -DestinationPath $tmpUnpack -Force
+            $inner = Get-ChildItem -Path $tmpUnpack -Directory | Select-Object -First 1
+            if ($inner -and (Test-Path "$($inner.FullName)\prismfox-engine.exe")) {
+              Copy-Item -Recurse -Force "$($inner.FullName)\*" $stage
+            } else {
+              Copy-Item -Recurse -Force "$tmpUnpack\*" $stage
+            }
+            Remove-Item -Recurse -Force $tmpUnpack
+          } else {
+            $binDir = Get-ChildItem -Path "C:\s\obj-*\dist\bin" -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $binDir) { throw "Built Gecko dist directory not found under C:\s\obj-*" }
+            Copy-Item -Recurse -Force "$($binDir.FullName)\*" $stage
+          }
 
           # Strip any forbidden proprietary/patent-encumbered media binaries
           Get-ChildItem -Path $stage -Recurse -File | Where-Object {
