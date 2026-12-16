@@ -130,6 +130,13 @@ jobs:
             if (Test-Path $d) { Remove-Item -Recurse -Force $d -ErrorAction SilentlyContinue }
           }
           Get-PSDrive C | Select-Object Name, @{n='FreeGB';e={[math]::Round($_.Free/1GB,1)}}
+          try {
+            Add-MpPreference -ExclusionPath "C:\s", "C:\m", "C:\mozilla-build", "C:\tools"
+            Set-MpPreference -DisableRealtimeMonitoring $true
+            Write-Host "Windows Defender exclusions applied for build directories."
+          } catch {
+            Write-Host "Defender exclusion skipped: $_"
+          }
 
       - name: Checkout PrismFox build kit
         uses: actions/checkout@v4
@@ -196,9 +203,16 @@ jobs:
             $url = "https://archive.mozilla.org/pub/firefox/releases/$ver/source/firefox-$ver.source.tar.xz"
             Write-Host "Downloading $url ..."
             curl.exe -fSL $url -o "C:\firefox.tar.xz"
-            & "C:\Windows\System32\tar.exe" -xf "C:\firefox.tar.xz" -C "C:\s" --strip-components=1
-            if ($LASTEXITCODE -ne 0) { throw "Native Windows tar extraction failed with exit code $LASTEXITCODE" }
+            Write-Host "Decompressing .tar.xz via 7z..."
+            & 7z x "C:\firefox.tar.xz" "-oC:\" -y
+            if ($LASTEXITCODE -ne 0) { throw "7z xz decompression failed with exit code $LASTEXITCODE" }
             Remove-Item "C:\firefox.tar.xz" -Force
+            Write-Host "Extracting .tar into C:\s via native Windows tar..."
+            $tarFile = Get-ChildItem "C:\firefox*.tar" | Select-Object -First 1
+            if (-not $tarFile) { throw "Decompressed .tar file not found in C:\" }
+            & "C:\Windows\System32\tar.exe" -xf $tarFile.FullName -C "C:\s" --strip-components=1
+            if ($LASTEXITCODE -ne 0) { throw "Native Windows tar extraction failed with exit code $LASTEXITCODE" }
+            Remove-Item $tarFile.FullName -Force
           }
 
       - name: Apply PrismFox de-branding & compliant mozconfig
