@@ -50,7 +50,18 @@ jobs:
         run: |
           set -euo pipefail
           if [ -f prismfox/prismfox-kit.zip ]; then
-            unzip -qo prismfox/prismfox-kit.zip -d prismfox
+            python3 -c '
+          import os, zipfile
+          with zipfile.ZipFile("prismfox/prismfox-kit.zip") as z:
+              for info in z.infolist():
+                  name = info.filename.replace("\\", "/")
+                  if name.endswith("/") or not name:
+                      continue
+                  dest = os.path.join("prismfox", name)
+                  os.makedirs(os.path.dirname(dest), exist_ok=True)
+                  with open(dest, "wb") as f:
+                      f.write(z.read(info))
+          '
           fi
 
       - name: Fetch Gecko MPL-2.0 source & apply de-branding kit
@@ -94,13 +105,13 @@ jobs:
         shell: pwsh
         run: |
           $dirs = @(
-            "C:\Android",
-            "C:\Program Files\dotnet\packs",
-            "C:\ProgramData\Chocolatey\lib",
-            "C:\hostedtoolcache\windows\CodeQL",
-            "C:\hostedtoolcache\windows\Ruby",
-            "C:\hostedtoolcache\windows\Go",
-            "C:\hostedtoolcache\windows\Java_Temurin-Hotspot_jdk"
+            "C:\\Android",
+            "C:\\Program Files\\dotnet\\packs",
+            "C:\\ProgramData\\Chocolatey\\lib",
+            "C:\\hostedtoolcache\\windows\\CodeQL",
+            "C:\\hostedtoolcache\\windows\\Ruby",
+            "C:\\hostedtoolcache\\windows\\Go",
+            "C:\\hostedtoolcache\\windows\\Java_Temurin-Hotspot_jdk"
           )
           foreach ($d in $dirs) {
             if (Test-Path $d) { Remove-Item -Recurse -Force $d -ErrorAction SilentlyContinue }
@@ -115,8 +126,8 @@ jobs:
       - name: Unpack prismfox-kit.zip if present
         shell: pwsh
         run: |
-          if (Test-Path "prismfox\prismfox-kit.zip") {
-            Expand-Archive -Path "prismfox\prismfox-kit.zip" -DestinationPath "prismfox" -Force
+          if (Test-Path "prismfox\\prismfox-kit.zip") {
+            Expand-Archive -Path "prismfox\\prismfox-kit.zip" -DestinationPath "prismfox" -Force
           }
 
       - name: Setup Node.js for compliance verification
@@ -128,37 +139,37 @@ jobs:
         shell: pwsh
         run: |
           choco install mozilla-build -y --no-progress
-          if (-not (Test-Path "C:\mozilla-build\msys2\usr\bin\bash.exe")) {
-            throw "MozillaBuild installation not found at C:\mozilla-build"
+          if (-not (Test-Path "C:\\mozilla-build\\msys2\\usr\\bin\\bash.exe")) {
+            throw "MozillaBuild installation not found at C:\\mozilla-build"
           }
 
-      - name: Fetch Gecko MPL-2.0 source into short path C:\s
+      - name: Fetch Gecko MPL-2.0 source into short path C:\\s
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          if (Test-Path "C:\s") { Remove-Item -Recurse -Force "C:\s" }
-          New-Item -ItemType Directory -Force -Path "C:\s" | Out-Null
+          if (Test-Path "C:\\s") { Remove-Item -Recurse -Force "C:\\s" }
+          New-Item -ItemType Directory -Force -Path "C:\\s" | Out-Null
           $customRepo = "${{ inputs.custom_git_repo }}"
           if ($customRepo) {
-            git clone --depth 1 --branch "${{ inputs.custom_git_ref }}" $customRepo "C:\s"
+            git clone --depth 1 --branch "${{ inputs.custom_git_ref }}" $customRepo "C:\\s"
           } else {
             $ver = "${{ inputs.firefox_version }}"
             $url = "https://archive.mozilla.org/pub/firefox/releases/$ver/source/firefox-$ver.source.tar.xz"
             Write-Host "Downloading $url ..."
-            curl.exe -fSL $url -o "C:\firefox.tar.xz"
-            C:\mozilla-build\msys2\usr\bin\tar.exe -xf /c/firefox.tar.xz -C /c/s --strip-components=1
-            Remove-Item "C:\firefox.tar.xz" -Force
+            curl.exe -fSL $url -o "C:\\firefox.tar.xz"
+            C:\\mozilla-build\\msys2\\usr\\bin\\tar.exe -xf /c/firefox.tar.xz -C /c/s --strip-components=1
+            Remove-Item "C:\\firefox.tar.xz" -Force
           }
 
       - name: Apply PrismFox de-branding & compliant mozconfig
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          if (Test-Path "C:\s\browser\branding\prismfox") { Remove-Item -Recurse -Force "C:\s\browser\branding\prismfox" }
-          Copy-Item -Recurse -Force "C:\s\browser\branding\unofficial" "C:\s\browser\branding\prismfox"
-          Copy-Item -Recurse -Force "prismfox\kernel-compliance\branding-template\*" "C:\s\browser\branding\prismfox\"
-          Copy-Item -Force "prismfox\kernel-compliance\mozconfig.prismfox" "C:\s\mozconfig"
-          $mc = Get-Content "C:\s\mozconfig" -Raw
+          if (Test-Path "C:\\s\\browser\\branding\\prismfox") { Remove-Item -Recurse -Force "C:\\s\\browser\\branding\\prismfox" }
+          Copy-Item -Recurse -Force "C:\\s\\browser\\branding\\unofficial" "C:\\s\\browser\\branding\\prismfox"
+          Copy-Item -Recurse -Force "prismfox\\kernel-compliance\\branding-template\\*" "C:\\s\\browser\\branding\\prismfox\\"
+          Copy-Item -Force "prismfox\\kernel-compliance\\mozconfig.prismfox" "C:\\s\\mozconfig"
+          $mc = Get-Content "C:\\s\\mozconfig" -Raw
           if ($mc -match "MOZ_OFFICIAL_BRANDING=1|enable-official-branding") {
             throw "FATAL: Official Mozilla branding is forbidden for commercial distribution."
           }
@@ -166,24 +177,24 @@ jobs:
       - name: Bootstrap & compile de-branded Gecko via MozillaBuild
         shell: cmd
         env:
-          MOZILLABUILD: C:\mozilla-build
+          MOZILLABUILD: C:\\mozilla-build
           MOZ_NO_RESET_PATH: "1"
         run: |
-          C:\mozilla-build\msys2\usr\bin\bash.exe --login -c "cd /c/s && export MOZILLABUILD=/c/mozilla-build && export PATH=/c/mozilla-build/python3:/c/mozilla-build/python3/Scripts:/c/mozilla-build/msys2/usr/bin:\$PATH && ./mach --no-interactive bootstrap --application-choice=browser --no-system-changes && ./mach build && ./mach package"
+          C:\\mozilla-build\\msys2\\usr\\bin\\bash.exe --login -c "cd /c/s && export MOZILLABUILD=/c/mozilla-build && export PATH=/c/mozilla-build/python3:/c/mozilla-build/python3/Scripts:/c/mozilla-build/msys2/usr/bin:\$PATH && ./mach --no-interactive bootstrap --application-choice=browser --no-system-changes && ./mach build && ./mach package"
 
       - name: Stage compliant Windows package & run compliance verifier
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $distDir = Get-ChildItem -Path "C:\s\obj-*\dist\prismfox-engine" -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
+          $distDir = Get-ChildItem -Path "C:\\s\\obj-*\\dist\\prismfox-engine" -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
           if (-not $distDir) {
-            $distDir = Get-ChildItem -Path "C:\s\obj-*\dist\bin" -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
+            $distDir = Get-ChildItem -Path "C:\\s\\obj-*\\dist\\bin" -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
           }
-          if (-not $distDir) { throw "Built Gecko dist directory not found under C:\s\obj-*" }
+          if (-not $distDir) { throw "Built Gecko dist directory not found under C:\\s\\obj-*" }
 
           $stage = Join-Path $PWD "stage-win64"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item -Recurse -Force "$($distDir.FullName)\*" $stage
+          Copy-Item -Recurse -Force "$($distDir.FullName)\\*" $stage
 
           # Strip any forbidden proprietary/patent-encumbered media binaries
           Get-ChildItem -Path $stage -Recurse -File | Where-Object {
@@ -191,18 +202,18 @@ jobs:
           } | Remove-Item -Force
 
           # Deploy enterprise policies + mandatory legal notices
-          New-Item -ItemType Directory -Force -Path "$stage\distribution" | Out-Null
-          Copy-Item -Force "prismfox\kernel-compliance\policies.json" "$stage\distribution\policies.json"
-          Copy-Item -Force "prismfox\legal\LICENSE-MPL-2.0.txt" "$stage\LICENSE-MPL-2.0.txt"
-          Copy-Item -Force "prismfox\legal\NOTICE.txt" "$stage\NOTICE.txt"
+          New-Item -ItemType Directory -Force -Path "$stage\\distribution" | Out-Null
+          Copy-Item -Force "prismfox\\kernel-compliance\\policies.json" "$stage\\distribution\\policies.json"
+          Copy-Item -Force "prismfox\\legal\\LICENSE-MPL-2.0.txt" "$stage\\LICENSE-MPL-2.0.txt"
+          Copy-Item -Force "prismfox\\legal\\NOTICE.txt" "$stage\\NOTICE.txt"
 
           # Automated binary compliance gate
-          node "prismfox\kernel-compliance\verify-gecko-package.mjs" "$stage" --platform win32
+          node "prismfox\\kernel-compliance\\verify-gecko-package.mjs" "$stage" --platform win32
 
           $zipName = "prismfox-engine-${{ inputs.engine_version }}-win.x86_64.zip"
-          Compress-Archive -Path "$stage\*" -DestinationPath $zipName -Force
+          Compress-Archive -Path "$stage\\*" -DestinationPath $zipName -Force
           $zipHash = (Get-FileHash $zipName -Algorithm SHA256).Hash.ToLowerInvariant()
-          $exeHash = (Get-FileHash "$stage\prismfox-engine.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          $exeHash = (Get-FileHash "$stage\\prismfox-engine.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
           @{
             version = "${{ inputs.engine_version }}"
             firefoxBase = "${{ inputs.firefox_version }}"
@@ -238,7 +249,18 @@ jobs:
         run: |
           set -euo pipefail
           if [ -f prismfox/prismfox-kit.zip ]; then
-            unzip -qo prismfox/prismfox-kit.zip -d prismfox
+            python3 -c '
+          import os, zipfile
+          with zipfile.ZipFile("prismfox/prismfox-kit.zip") as z:
+              for info in z.infolist():
+                  name = info.filename.replace("\\", "/")
+                  if name.endswith("/") or not name:
+                      continue
+                  dest = os.path.join("prismfox", name)
+                  os.makedirs(os.path.dirname(dest), exist_ok=True)
+                  with open(dest, "wb") as f:
+                      f.write(z.read(info))
+          '
           fi
 
       - name: Setup Node.js for compliance verification
@@ -314,7 +336,18 @@ jobs:
         run: |
           set -euo pipefail
           if [ -f prismfox/prismfox-kit.zip ]; then
-            unzip -qo prismfox/prismfox-kit.zip -d prismfox
+            python3 -c '
+          import os, zipfile
+          with zipfile.ZipFile("prismfox/prismfox-kit.zip") as z:
+              for info in z.infolist():
+                  name = info.filename.replace("\\", "/")
+                  if name.endswith("/") or not name:
+                      continue
+                  dest = os.path.join("prismfox", name)
+                  os.makedirs(os.path.dirname(dest), exist_ok=True)
+                  with open(dest, "wb") as f:
+                      f.write(z.read(info))
+          '
           fi
 
       - name: Setup Node.js for compliance verification
