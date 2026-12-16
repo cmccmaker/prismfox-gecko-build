@@ -196,7 +196,8 @@ jobs:
             $url = "https://archive.mozilla.org/pub/firefox/releases/$ver/source/firefox-$ver.source.tar.xz"
             Write-Host "Downloading $url ..."
             curl.exe -fSL $url -o "C:\firefox.tar.xz"
-            C:\mozilla-build\msys2\usr\bin\tar.exe -xf /c/firefox.tar.xz -C /c/s --strip-components=1
+            & "C:\Windows\System32\tar.exe" -xf "C:\firefox.tar.xz" -C "C:\s" --strip-components=1
+            if ($LASTEXITCODE -ne 0) { throw "Native Windows tar extraction failed with exit code $LASTEXITCODE" }
             Remove-Item "C:\firefox.tar.xz" -Force
           }
 
