@@ -131,7 +131,7 @@ jobs:
           }
           Get-PSDrive C | Select-Object Name, @{n='FreeGB';e={[math]::Round($_.Free/1GB,1)}}
           try {
-            Add-MpPreference -ExclusionPath "C:\s", "C:\m", "C:\mozilla-build", "C:\tools"
+            Add-MpPreference -ExclusionPath "C:\s", "C:\m", "C:\mozilla-build", "C:\tools", "C:\winappsdk", "C:\winrs"
             Set-MpPreference -DisableRealtimeMonitoring $true
             Write-Host "Windows Defender exclusions applied for build directories."
           } catch {
@@ -215,6 +215,74 @@ jobs:
             Remove-Item $tarFile.FullName -Force
           }
 
+      - name: Prepare Windows App SDK & windows-rs crate (zero Taskcluster dependency)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          # 1. Windows App SDK redistributable DLLs (URL read directly from C:\s\taskcluster\kinds\fetch\toolchains.yml)
+          $tcYml = Get-Content "C:\s\taskcluster\kinds\fetch\toolchains.yml" -Raw
+          $sdkMatch = [regex]::Match($tcYml, 'windowsappsdk-redist:[\s\S]*?url:\s*(https://\S+)')
+          if (-not $sdkMatch.Success) {
+            throw "Could not find windowsappsdk-redist URL in C:\s\taskcluster\kinds\fetch\toolchains.yml"
+          }
+          $sdkUrl = $sdkMatch.Groups[1].Value.Trim()
+          Write-Host "Downloading official Windows App SDK Redist: $sdkUrl"
+          $sdkZip = "C:\winappsdk-redist.zip"
+          curl.exe -fSL $sdkUrl -o $sdkZip
+          if (Test-Path "C:\winappsdk_tmp") { Remove-Item -Recurse -Force "C:\winappsdk_tmp" }
+          if (Test-Path "C:\winappsdk") { Remove-Item -Recurse -Force "C:\winappsdk" }
+          New-Item -ItemType Directory -Force -Path "C:\winappsdk_tmp", "C:\winappsdk" | Out-Null
+
+          & 7z e $sdkZip "MSIX/win10-x64/Microsoft.WindowsAppRuntime.*.msix" "-oC:\winappsdk_tmp" -y
+          if ($LASTEXITCODE -ne 0) {
+            & 7z e $sdkZip "*x64*WindowsAppRuntime*.msix" "-oC:\winappsdk_tmp" -r -y
+            if ($LASTEXITCODE -ne 0) { throw "Failed to extract WindowsAppRuntime x64 msix" }
+          }
+          Remove-Item $sdkZip -Force
+          $msix = Get-ChildItem "C:\winappsdk_tmp\*.msix" | Select-Object -First 1
+          if (-not $msix) { throw "WindowsAppRuntime .msix not found after extraction" }
+          Write-Host "Extracting DLLs from $($msix.Name)..."
+          & 7z e $msix.FullName "*.dll" "-oC:\winappsdk_tmp\dlls" -y
+          if ($LASTEXITCODE -ne 0) { throw "Failed to extract DLLs from $($msix.Name)" }
+
+          $scriptPath = "C:\s\taskcluster\scripts\misc\build-WindowsAppSDK.sh"
+          $dllNames = @()
+          if (Test-Path $scriptPath) {
+            $scriptText = Get-Content $scriptPath -Raw
+            $dllNames = [regex]::Matches($scriptText, 'cp\s+([^\s]+\.dll)\s+\$target_folder_name') | ForEach-Object { $_.Groups[1].Value }
+          }
+          if ($dllNames.Count -gt 0) {
+            foreach ($dll in $dllNames) {
+              $src = Join-Path "C:\winappsdk_tmp\dlls" $dll
+              if (-not (Test-Path $src)) { throw "Expected WindowsAppSDK DLL missing: $dll" }
+              Copy-Item -Force $src "C:\winappsdk\$dll"
+            }
+          } else {
+            Copy-Item -Force "C:\winappsdk_tmp\dlls\*.dll" "C:\winappsdk\"
+          }
+          Remove-Item -Recurse -Force "C:\winappsdk_tmp"
+          Write-Host "C:\winappsdk ready ($((Get-ChildItem 'C:\winappsdk\*.dll').Count) DLLs):"
+          Get-ChildItem "C:\winappsdk\*.dll" | Select-Object -ExpandProperty Name
+
+          # 2. Exact `windows` Rust crate source expected by C:\s\build\rust\windows\Cargo.toml
+          $winCargo = Get-Content "C:\s\build\rust\windows\Cargo.toml" -Raw
+          $verMatch = [regex]::Match($winCargo, '(?ms)\[package\][\s\S]*?^\s*version\s*=\s*"([^"]+)"')
+          if (-not $verMatch.Success) {
+            throw "Could not parse expected windows crate version from C:\s\build\rust\windows\Cargo.toml"
+          }
+          $winRsVer = $verMatch.Groups[1].Value.Trim()
+          Write-Host "Downloading official crates.io windows-$winRsVer.crate ..."
+          $crateFile = "C:\windows-$winRsVer.crate"
+          curl.exe -fSL "https://static.crates.io/crates/windows/windows-$winRsVer.crate" -o $crateFile
+          if (Test-Path "C:\winrs") { Remove-Item -Recurse -Force "C:\winrs" }
+          New-Item -ItemType Directory -Force -Path "C:\winrs" | Out-Null
+          & "C:\Windows\System32\tar.exe" -xzf $crateFile -C "C:\winrs" --strip-components=1
+          if ($LASTEXITCODE -ne 0) { throw "Failed to extract windows-$winRsVer.crate" }
+          Remove-Item $crateFile -Force
+          if (-not (Test-Path "C:\winrs\Cargo.toml")) { throw "C:\winrs\Cargo.toml missing after extraction" }
+          Write-Host "C:\winrs ready (windows $winRsVer)."
+
       - name: Apply PrismFox de-branding & compliant mozconfig
         shell: pwsh
         run: |
@@ -258,6 +326,8 @@ jobs:
             'export CC=clang-cl',
             'export CXX=clang-cl',
             'export LINKER=lld-link',
+            'export MOZ_WINDOWS_APP_SDK_DIR=C:/winappsdk',
+            'export MOZ_WINDOWS_RS_DIR=C:/winrs',
             'echo "=== Verifying build tools in MSYS2 PATH ==="',
             'which clang-cl lld-link rustc cargo cbindgen nasm node python3',
             'clang-cl --version | head -n 1',
