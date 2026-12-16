@@ -137,6 +137,22 @@ jobs:
           } catch {
             Write-Host "Defender exclusion skipped: $_"
           }
+          try {
+            # Expand Windows virtual memory / pagefile to prevent LLVM/rustc/lld OOM on 16 GB runners
+            $cs = Get-CimInstance Win32_ComputerSystem
+            if ($cs.AutomaticManagedPagefile) {
+              Set-CimInstance -InputObject $cs -Property @{ AutomaticManagedPagefile = $false }
+            }
+            $pf = Get-CimInstance Win32_PageFileSetting | Where-Object { $_.Name -like "C:*" } | Select-Object -First 1
+            if ($pf) {
+              Set-CimInstance -InputObject $pf -Property @{ InitialSize = 16384; MaximumSize = 24576 }
+            } else {
+              New-CimInstance -ClassName Win32_PageFileSetting -Property @{ Name = "C:\pagefile.sys"; InitialSize = 16384; MaximumSize = 24576 } | Out-Null
+            }
+            Get-CimInstance Win32_PageFileUsage | Select-Object Name, AllocatedBaseSize, CurrentUsage
+          } catch {
+            Write-Host "Pagefile tuning note: $_"
+          }
 
       - name: Checkout PrismFox build kit
         uses: actions/checkout@v4
@@ -298,6 +314,17 @@ jobs:
           [System.IO.File]::WriteAllText("C:\s\browser\moz.configure", $mozConf, (New-Object System.Text.UTF8Encoding($false)))
           Write-Host "Patched browser/moz.configure vendor/services lines:"
           Select-String -Path "C:\s\browser\moz.configure" -Pattern "MOZ_APP_VENDOR|MOZ_SERVICES_HEALTHREPORT|MOZ_SERVICES_SYNC"
+          # Switch Rust Fat LTO (-Clto) to Thin LTO (-Clto=thin) so gkrust fits comfortably in 16 GB RAM
+          foreach ($rustFile in @("C:\s\config\makefiles\rust.mk", "C:\s\python\mozbuild\mozbuild\rust_commands.py")) {
+            if (Test-Path $rustFile) {
+              $rc = Get-Content $rustFile -Raw
+              $rcNew = [regex]::Replace($rc, '-Clto(?![=\w])', '-Clto=thin')
+              if ($rcNew -ne $rc) {
+                [System.IO.File]::WriteAllText($rustFile, $rcNew, (New-Object System.Text.UTF8Encoding($false)))
+                Write-Host "Patched Rust LTO to thin in $rustFile"
+              }
+            }
+          }
           $mc = Get-Content "C:\s\mozconfig" -Raw
           if ($mc -match "MOZ_OFFICIAL_BRANDING=1|enable-official-branding") {
             throw "FATAL: Official Mozilla branding is forbidden for commercial distribution."
