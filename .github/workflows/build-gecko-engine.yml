@@ -28,7 +28,7 @@ on:
         type: boolean
         default: true
       build_macos:
-        description: "Build macOS arm64 engine (PrismFoxEngine.app)"
+        description: "Build macOS x64 engine (PrismFoxEngine.app, Intel + Apple Silicon via Rosetta 2)"
         type: boolean
         default: false
       build_linux:
@@ -446,9 +446,9 @@ jobs:
             checksums-win-x64.json
 
   build-macos:
-    name: Build macOS arm64 (PrismFoxEngine.app)
+    name: Build macOS x64 (PrismFoxEngine.app — Intel + Rosetta 2)
     if: ${{ inputs.build_macos }}
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 340
     steps:
       - name: Checkout PrismFox build kit
@@ -538,7 +538,7 @@ jobs:
                       print("Patched Rust LTO to thin in", rf)
           PYEOF
 
-      - name: Configure, compile & package macOS arm64 bundle
+      - name: Configure, compile & package macOS x64 bundle
         shell: bash
         working-directory: gecko-src
         run: |
@@ -555,7 +555,7 @@ jobs:
           ./mach build
           ./mach package
 
-      - name: Stage, verify & archive macOS arm64 engine
+      - name: Stage, verify & archive macOS x64 engine
         shell: bash
         run: |
           set -euo pipefail
@@ -574,31 +574,31 @@ jobs:
           cp prismfox/legal/LICENSE-MPL-2.0.txt stage-mac/LICENSE-MPL-2.0.txt
           cp prismfox/legal/NOTICE.txt stage-mac/NOTICE.txt
           node prismfox/kernel-compliance/verify-gecko-package.mjs stage-mac --platform darwin
-          ZIP_NAME="prismfox-engine-${{ inputs.engine_version }}-mac.arm64.zip"
+          ZIP_NAME="prismfox-engine-${{ inputs.engine_version }}-mac.x86_64.zip"
           ditto -c -k --sequesterRsrc stage-mac "$ZIP_NAME"
           ZIP_SHA=$(shasum -a 256 "$ZIP_NAME" | awk '{print $1}')
           BIN_SHA=$(shasum -a 256 stage-mac/PrismFoxEngine.app/Contents/MacOS/prismfox-engine | awk '{print $1}')
-          cat > checksums-mac-arm64.json <<EOF
+          cat > checksums-mac-x64.json <<EOF
           {
             "version": "${{ inputs.engine_version }}",
             "firefoxBase": "${{ inputs.firefox_version }}",
             "platform": "darwin",
-            "arch": "arm64",
+            "arch": "x64",
             "archive": "${ZIP_NAME}",
             "archiveSha256": "${ZIP_SHA}",
             "executable": "PrismFoxEngine.app/Contents/MacOS/prismfox-engine",
             "executableSha256": "${BIN_SHA}"
           }
           EOF
-          cat checksums-mac-arm64.json
+          cat checksums-mac-x64.json
 
-      - name: Upload macOS arm64 artifact
+      - name: Upload macOS x64 artifact
         uses: actions/upload-artifact@v4
         with:
-          name: prismfox-engine-${{ inputs.engine_version }}-mac-arm64
+          name: prismfox-engine-${{ inputs.engine_version }}-mac-x64
           path: |
-            prismfox-engine-${{ inputs.engine_version }}-mac.arm64.zip
-            checksums-mac-arm64.json
+            prismfox-engine-${{ inputs.engine_version }}-mac.x86_64.zip
+            checksums-mac-x64.json
 
   build-linux:
     name: Build Linux x64 (prismfox-engine)
